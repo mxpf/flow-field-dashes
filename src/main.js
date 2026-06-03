@@ -3,7 +3,6 @@ const ctx = canvas.getContext("2d");
 
 const controls = {
   pauseButton: document.querySelector("#pauseButton"),
-  randomizeButton: document.querySelector("#randomizeButton"),
   exportButton: document.querySelector("#exportButton"),
   exportSvgButton: document.querySelector("#exportSvgButton"),
   presetName: document.querySelector("#presetName"),
@@ -14,6 +13,9 @@ const controls = {
   deletePresetButton: document.querySelector("#deletePresetButton"),
   presetStatus: document.querySelector("#presetStatus"),
   pattern: document.querySelector("#pattern"),
+  thicknessMode: document.querySelector("#thicknessMode"),
+  thicknessStrength: document.querySelector("#thicknessStrength"),
+  thicknessStrengthNumber: document.querySelector("#thicknessStrengthNumber"),
   speed: document.querySelector("#speed"),
   speedNumber: document.querySelector("#speedNumber"),
   easing: document.querySelector("#easing"),
@@ -36,8 +38,24 @@ const state = {
 const TAU = Math.PI * 2;
 const SIZE = 1400;
 const PRESET_KEY = "flow-field-dashes-presets";
-const CONFIG_KEYS = ["pattern", "speed", "easing", "fieldPull", "waveScale", "density"];
-const NUMBERED_CONTROL_KEYS = ["speed", "easing", "fieldPull", "waveScale", "density"];
+const CONFIG_KEYS = [
+  "pattern",
+  "thicknessMode",
+  "thicknessStrength",
+  "speed",
+  "easing",
+  "fieldPull",
+  "waveScale",
+  "density",
+];
+const NUMBERED_CONTROL_KEYS = [
+  "thicknessStrength",
+  "speed",
+  "easing",
+  "fieldPull",
+  "waveScale",
+  "density",
+];
 
 function value(id) {
   return Number(controls[id].value);
@@ -150,10 +168,8 @@ function applyConfig(config) {
   if (config.controls && typeof config.controls === "object") {
     CONFIG_KEYS.forEach((key) => {
       if (config.controls[key] !== undefined) {
-        controls[key].value =
-          key === "pattern" && config.controls[key] === "arrows"
-            ? "wake"
-            : config.controls[key];
+        const legacyPattern = config.controls[key] === "arrows" || config.controls[key] === "wake";
+        controls[key].value = key === "pattern" && legacyPattern ? "slipstream" : config.controls[key];
       }
     });
   }
@@ -286,12 +302,6 @@ function movingUnitFronts(t, rate, seedScale = 0.012) {
   return [base - span, base, base + span];
 }
 
-function boatXPosition(t, wakeLength) {
-  const travel = SIZE + wakeLength + 360;
-
-  return ((t * 155 + state.seed * 41) % travel) - 180;
-}
-
 function slipstreamAngle(x, y, t) {
   const px = x / SIZE;
   const py = y / SIZE - 0.5;
@@ -315,6 +325,46 @@ function slipstreamAngle(x, y, t) {
   return mixAngles(Math.PI / 2, target, clamp(influence, 0, 1));
 }
 
+function bandWeight(value, phase, frequency, width = 0.62) {
+  const wave = Math.sin(value * frequency + phase);
+
+  return Math.pow((wave + 1) / 2, width);
+}
+
+function thicknessMultiplier(x, y, angle, t) {
+  const strength = value("thicknessStrength");
+  const mode = controls.thicknessMode.value;
+
+  if (mode === "uniform" || strength === 0) {
+    return 1;
+  }
+
+  const nx = x / SIZE - 0.5;
+  const ny = y / SIZE - 0.5;
+  let weight = 0;
+
+  if (mode === "waveBands") {
+    const directional = nx * 7.4 + ny * 4.1 + Math.cos(angle) * 1.2;
+    weight = bandWeight(directional, t * 0.62 + state.seed, 1.55, 0.74);
+  }
+
+  if (mode === "radialBands") {
+    const radius = Math.hypot(nx, ny);
+    weight = bandWeight(radius, -t * 0.52 + state.seed * 0.2, 30, 0.72);
+  }
+
+  if (mode === "spiralBands") {
+    const radius = Math.hypot(nx, ny);
+    const theta = Math.atan2(ny, nx);
+    weight = bandWeight(radius * 4.2 + theta * 0.52, -t * 0.78 + state.seed * 0.18, 6.6, 0.7);
+  }
+
+  const thin = 0.32;
+  const thick = 1.9;
+
+  return 1 + strength * (thin + weight * (thick - thin) - 1);
+}
+
 function bowWaveAngle(x, y, t) {
   const px = x / SIZE;
   const py = y / SIZE - 0.5;
@@ -327,17 +377,17 @@ function bowWaveAngle(x, y, t) {
     const distance = Math.hypot(dx * 1.28, dy);
     const shell = 0.16 + Math.sin(t * 0.42 + state.seed) * 0.015;
     const shellBlend = 1 - smoothstep(0.04, 0.26, Math.abs(distance - shell));
-    const wakeBlend =
+    const trailingBlend =
       smoothstep(-0.04, 0.16, sourceX - px) *
       (1 - smoothstep(0.5, 1.05, sourceX - px));
-    const candidateInfluence = clamp(shellBlend * 0.75 + wakeBlend * 0.42, 0, 1);
+    const candidateInfluence = clamp(shellBlend * 0.75 + trailingBlend * 0.42, 0, 1);
 
     if (candidateInfluence > influence) {
       const tangent = Math.atan2(dy, dx) + Math.PI / 2;
-      const wakeCurl = Math.atan2(-py * 0.7, Math.max(0.09, sourceX - px));
+      const trailingCurl = Math.atan2(-py * 0.7, Math.max(0.09, sourceX - px));
 
       influence = candidateInfluence;
-      target = mixAngles(tangent, wakeCurl, wakeBlend * 0.45);
+      target = mixAngles(tangent, trailingCurl, trailingBlend * 0.45);
     }
   }
 
@@ -399,77 +449,6 @@ function fieldAngle(x, y, t) {
   return flowAngle(nx, ny, t);
 }
 
-function getWakeGeometry(t, columns, rows, margin, gap, dashLength, baseLineWidth) {
-  const wakeLength = 980 + value("waveScale") * 120;
-  const travel = SIZE + wakeLength + 360;
-  const baseBoatX = boatXPosition(t, wakeLength);
-  const boatXs = [baseBoatX - travel, baseBoatX, baseBoatX + travel];
-  const centerY = SIZE / 2 + Math.sin(t * 0.72 + state.seed) * 18;
-  const maxWakeWidth = 500 + value("fieldPull") * 88;
-  const ridgeWidth = gap * (1.25 + value("fieldPull") * 0.14);
-  const restAngle = Math.PI / 2;
-  const segments = [];
-
-  for (let row = 0; row < rows; row += 1) {
-    for (let col = 0; col < columns; col += 1) {
-      const x = margin + col * gap;
-      const y = margin + row * gap;
-      let influence = 0;
-      let targetAngle = restAngle;
-
-      for (const boatX of boatXs) {
-        const behind = boatX - x;
-        const progress = clamp(behind / wakeLength, 0, 1);
-        const frontBlend = smoothstep(-42, 82, behind);
-        const tailBlend = 1 - smoothstep(0.82, 1, progress);
-        const yFromCenter = y - centerY;
-        const verticalDistance = Math.abs(yFromCenter);
-        const pointedProgress = Math.max(0, progress - 0.035) / 0.965;
-        const recoveryRadius = maxWakeWidth * Math.pow(pointedProgress, 1.08);
-        const recoveryBand = 1 - smoothstep(
-          ridgeWidth,
-          ridgeWidth + 108,
-          Math.abs(verticalDistance - recoveryRadius),
-        );
-        const centerRelease = smoothstep(gap * 0.22, gap * 1.22, recoveryRadius);
-        const centerBlend =
-          (1 - centerRelease) *
-          (1 - smoothstep(gap * 0.48, gap * 1.35, verticalDistance));
-        const candidateInfluence = frontBlend * tailBlend * Math.max(recoveryBand, centerBlend);
-
-        if (candidateInfluence <= 0) {
-          continue;
-        }
-
-        if (candidateInfluence > influence) {
-          const dx = Math.max(95, behind);
-          const recoveryCurl = Math.sin(progress * Math.PI) * yFromCenter * 0.11;
-          const dy = centerY - y + recoveryCurl;
-
-          influence = candidateInfluence;
-          targetAngle = Math.atan2(dy, dx);
-        }
-      }
-
-      const angle = mixAngles(restAngle, targetAngle, influence);
-      const half = dashLength / 2;
-      const dxLine = Math.cos(angle) * half;
-      const dyLine = Math.sin(angle) * half;
-
-      segments.push({
-        lineWidth: baseLineWidth,
-        opacity: 1,
-        x1: x - dxLine,
-        y1: y - dyLine,
-        x2: x + dxLine,
-        y2: y + dyLine,
-      });
-    }
-  }
-
-  return { lineWidth: baseLineWidth, segments };
-}
-
 function drawBackground() {
   const gradient = ctx.createLinearGradient(0, 0, SIZE, SIZE);
   gradient.addColorStop(0, "#e5e8e8");
@@ -488,17 +467,17 @@ function getDashGeometry(t) {
   const mode = controls.pattern.value;
   const segments = [];
 
-  if (mode === "wake" || mode === "arrows") {
-    return getWakeGeometry(t, columns, rows, margin, gap, dashLength, lineWidth);
-  }
-
   for (let row = 0; row < rows; row += 1) {
     for (let col = 0; col < columns; col += 1) {
       const x = margin + col * gap;
       const y = margin + row * gap;
       const bend = Math.sin(row * 0.26 + t * 0.38) * 8;
       const angle = fieldAngle(x + bend, y, t);
-      const style = { length: dashLength, lineWidth, opacity: 1 };
+      const style = {
+        length: dashLength,
+        lineWidth: lineWidth * thicknessMultiplier(x, y, angle, t),
+        opacity: 1,
+      };
       const half = style.length / 2;
       const dx = Math.cos(angle) * half;
       const dy = Math.sin(angle) * half;
@@ -548,11 +527,6 @@ function render(timestamp = 0) {
   drawBackground();
   drawDashes(easedTime(state.time));
   requestAnimationFrame(render);
-}
-
-function randomize() {
-  state.seed = Math.random() * 1000;
-  state.time = Math.random() * TAU;
 }
 
 function exportPng() {
@@ -670,7 +644,6 @@ controls.pauseButton.addEventListener("click", () => {
   controls.pauseButton.textContent = state.paused ? "Play" : "Pause";
 });
 
-controls.randomizeButton.addEventListener("click", randomize);
 controls.exportButton.addEventListener("click", exportPng);
 controls.exportSvgButton.addEventListener("click", exportSvg);
 controls.savePresetButton.addEventListener("click", savePreset);

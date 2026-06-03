@@ -79,6 +79,10 @@ h1 {
   gap: 8px;
 }
 
+.action-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 button {
   min-height: 42px;
   border: 1px solid #141716;
@@ -174,7 +178,11 @@ select {
   }
 
   .control-row {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .action-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
