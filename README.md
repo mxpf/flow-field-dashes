@@ -4,7 +4,7 @@ Presets can be saved locally or encoded in a shareable URL, and any frame can be
 
 **[Open the study](https://maxpfennig.haus/flow-field-dashes/)**
 
-![Flow Field Dashes interface](docs/preview.png)
+![Flow Field Dashes interface](docs/preview.png?v=20261206)
 
 ## Run
 
